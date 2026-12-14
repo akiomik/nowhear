@@ -166,7 +166,7 @@ impl WindowsMediaControlProvider {
             .SourceAppUserModelId()
             .map_err(|e| MediaSourceError::ParseError(format!("Failed to get app ID: {e}")))?;
 
-        Ok(app_id.to_string())
+        Ok(app_id.to_string_lossy())
     }
 
     async fn get_session_state(session: &WinSession) -> Result<PlayerState> {
@@ -195,12 +195,12 @@ impl WindowsMediaControlProvider {
         let position = timeline
             .Position()
             .ok()
-            .and_then(|t| ticks_to_duration(t.Duration));
+            .and_then(|t| ticks_to_duration(t.ticks()));
         let duration = timeline
             .EndTime()
             .ok()
-            .filter(|t| t.Duration > 0)
-            .and_then(|t| ticks_to_duration(t.Duration));
+            .filter(|t| t.is_positive())
+            .and_then(|t| ticks_to_duration(t.ticks()));
 
         Ok(PlayerState {
             track: build_track(&media_props, duration),

@@ -11,18 +11,20 @@ use windows::core::Error as WindowsError;
 use crate::types::{Artwork, Track};
 
 pub(super) fn build_track(media_props: &WinMediaProperties, duration: Option<Duration>) -> Track {
-    let title = media_props.Title().unwrap_or_default().to_string();
+    let title = media_props.Title().unwrap_or_default().to_string_lossy();
 
     let artist_hstring = media_props.Artist().unwrap_or_default();
     let artist = if artist_hstring.is_empty() {
         vec![]
     } else {
-        let s = artist_hstring.to_string();
+        let s = artist_hstring.to_string_lossy();
         if s.is_empty() { vec![] } else { vec![s] }
     };
 
     let album_title = media_props.AlbumTitle().ok();
-    let album = album_title.map(|s| s.to_string()).filter(|s| !s.is_empty());
+    let album = album_title
+        .map(|s| s.to_string_lossy())
+        .filter(|s| !s.is_empty());
 
     let track_number = media_props
         .TrackNumber()
@@ -112,7 +114,7 @@ impl TryFrom<IRandomAccessStreamReference> for Thumbnail {
             let content_type = stream
                 .ContentType()
                 .ok()
-                .map(|ct| ct.to_string())
+                .map(|ct| ct.to_string_lossy())
                 .filter(|s| !s.is_empty());
 
             let reader = DataReader::CreateDataReader(&stream)?;
