@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Linux: The minimum `zbus` version is now 5.19.1, which fixes [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724). With an older `zbus`, a single D-Bus message with an unknown header field makes the connection stop reading: `list_players` and `get_player` then only return errors, and the event stream delivers no more events. Any program that can send messages on the same session bus can cause this. Applications that cannot update nowhear yet can run `cargo update -p zbus` instead, because earlier releases already accept 5.19.1
+
 ## [0.5.2] - 2026-07-22
 
 ### Fixed
