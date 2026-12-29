@@ -24,6 +24,9 @@ use crate::types::{MediaEvent, PlayerInfo};
 /// This is a boxed stream that yields [`MediaEvent`] items. The stream is
 /// `'static` and can be moved across thread boundaries.
 ///
+/// The stream ends when it can no longer receive events; see
+/// [`MediaSource::event_stream`].
+///
 /// # Examples
 ///
 /// ```no_run
@@ -33,10 +36,10 @@ use crate::types::{MediaEvent, PlayerInfo};
 /// let source = MediaSourceBuilder::new().build().await?;
 /// let mut stream = source.event_stream().await?;
 ///
-/// // Stream will emit events indefinitely
 /// while let Some(event) = stream.next().await {
 ///     println!("Received event: {:?}", event);
 /// }
+/// // The connection to the media service was lost
 /// # Ok(())
 /// # }
 /// ```
@@ -102,11 +105,19 @@ pub trait MediaSource: Send + Sync {
     /// Creates an event stream that emits media events.
     ///
     /// The stream yields events such as track changes, playback state changes,
-    /// and player additions/removals. The stream continues indefinitely until dropped.
+    /// and player additions/removals.
+    ///
+    /// The stream continues until it is dropped or can no longer receive events. On Linux it ends
+    /// when the D-Bus connection is lost, for example because the bus was stopped. The media source
+    /// does not reconnect: to continue, create a new one with [`MediaSourceBuilder`].
     ///
     /// # Returns
     ///
     /// Returns a stream that yields `MediaEvent` items.
+    ///
+    /// # Errors
+    ///
+    /// On Linux, returns `MediaSourceError::ConnectionError` if the D-Bus connection is lost.
     ///
     /// # Examples
     ///

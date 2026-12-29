@@ -5,9 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use futures::stream::Stream;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use zbus::fdo::DBusProxy;
 use zbus::message::Type;
@@ -17,6 +15,7 @@ use zbus::{Connection, Error as ZbusError, MatchRule, Message, MessageStream};
 
 use super::MprisMetadata;
 use super::MprisPlaybackStatus;
+use crate::source::EventStream;
 use crate::{MediaEvent, MediaSourceError, PlaybackState, PlayerInfo, Result, Track};
 
 /// Internal trait for abstracting player discovery mechanisms.
@@ -31,7 +30,9 @@ pub trait PlayerDiscoveryProvider: Send + Sync {
     -> impl Future<Output = Result<PlayerInfo>> + Send;
 
     /// Creates a stream of media events.
-    fn create_event_stream(&self) -> impl Stream<Item = MediaEvent> + Send + 'static;
+    ///
+    /// The stream ends when no more events can arrive.
+    fn create_event_stream(&self) -> impl Future<Output = Result<EventStream>> + Send;
 }
 
 /// MPRIS-based media player provider for Linux.
@@ -356,6 +357,77 @@ impl MprisProvider {
             position,
         }))
     }
+
+    /// Forwards the events in the D-Bus signal streams to `tx`.
+    ///
+    /// Returns when the consumer has dropped the receiver, or when all signal streams have ended.
+    /// zbus ends them, after the messages it has already received, once the connection is lost.
+    ///
+    /// Do not wait for `tx.closed()` in this `select!`: `else` runs only when every other arm is
+    /// disabled, which that arm never is, so a lost connection would go unnoticed.
+    async fn forward_events(
+        mut property_changed_stream: MessageStream,
+        mut name_owner_changed_stream: MessageStream,
+        mut seeked_stream: MessageStream,
+        mut player_name_cache: HashMap<UniqueName<'static>, String>,
+        tx: &mpsc::UnboundedSender<MediaEvent>,
+    ) {
+        loop {
+            tokio::select! {
+                Some(msg) = property_changed_stream.next() => {
+                    // A message that fails to parse must not tear down the whole stream; skip it
+                    // and keep monitoring. Each poll advances past the offending message, so this
+                    // cannot spin.
+                    if let Ok(msg) = msg {
+                        let events = Self::handle_property_changed_message(&msg, &player_name_cache);
+                        #[cfg(feature = "tracing")]
+                        if let Err(ref e) = events {
+                            tracing::debug!(error = %e, "failed to parse PropertiesChanged message, skipping");
+                        }
+                        if let Ok(events) = events {
+                            for event in events {
+                                if tx.send(event).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(msg) = name_owner_changed_stream.next() => {
+                    if let Ok(msg) = msg {
+                        let event = Self::handle_name_owner_changed_message(&msg, &mut player_name_cache);
+                        #[cfg(feature = "tracing")]
+                        if let Err(ref e) = event {
+                            tracing::debug!(error = %e, "failed to parse NameOwnerChanged message, skipping");
+                        }
+                        if let Ok(Some(event)) = event
+                            && tx.send(event).is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+                Some(msg) = seeked_stream.next() => {
+                    if let Ok(msg) = msg {
+                        let event = Self::handle_seeked_message(&msg, &player_name_cache);
+                        #[cfg(feature = "tracing")]
+                        if let Err(ref e) = event {
+                            tracing::debug!(error = %e, "failed to parse Seeked message, skipping");
+                        }
+                        if let Ok(Some(event)) = event
+                            && tx.send(event).is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+                else => {
+                    warn!("D-Bus connection lost, ending the event stream");
+                    return;
+                }
+            }
+        }
+    }
 }
 
 impl PlayerDiscoveryProvider for MprisProvider {
@@ -398,90 +470,39 @@ impl PlayerDiscoveryProvider for MprisProvider {
         })
     }
 
-    fn create_event_stream(&self) -> impl Stream<Item = MediaEvent> + Send + 'static {
-        let connection = Arc::clone(&self.connection);
+    async fn create_event_stream(&self) -> Result<EventStream> {
+        // Subscribe before returning, so that the caller learns of a failure and misses no event
+        // from here on.
+        let property_changed_stream = Self::property_changed_stream(&self.connection).await?;
+        let name_owner_changed_stream = Self::name_owner_changed_stream(&self.connection).await?;
+        let seeked_stream = Self::seeked_stream(&self.connection).await?;
+        let player_name_cache = Self::initialize_player_name_cache(&self.connection).await?;
         let (tx, rx) = mpsc::unbounded_channel();
 
-        let _handle: JoinHandle<Result<()>> = tokio::spawn(async move {
-            let mut property_changed_stream = Self::property_changed_stream(&connection).await?;
-            let mut name_owner_changed_stream =
-                Self::name_owner_changed_stream(&connection).await?;
-            let mut seeked_stream = Self::seeked_stream(&connection).await?;
-            let mut player_name_cache = Self::initialize_player_name_cache(&connection).await?;
+        tokio::spawn(async move {
             debug!("starting D-Bus event stream task");
 
-            loop {
-                tokio::select! {
-                    // Stop as soon as the consumer drops the stream, even while every signal stream
-                    // is idle. Without this arm the task only notices a dropped receiver when the
-                    // next signal happens to arrive and a send fails, so a paused or idle player
-                    // would keep this task — and its D-Bus match rules and connection handle —
-                    // alive indefinitely.
-                    () = tx.closed() => {
-                        debug!("D-Bus event stream task shutting down: consumer dropped");
-                        break;
-                    }
-                    Some(msg) = property_changed_stream.next() => {
-                        // A single undecodable message (stream-level error) or one that fails to
-                        // parse must not tear down the whole stream; skip it and keep monitoring.
-                        // Each poll advances past the offending message, so this cannot spin.
-                        if let Ok(msg) = msg {
-                            let events = Self::handle_property_changed_message(&msg, &player_name_cache);
-                            #[cfg(feature = "tracing")]
-                            if let Err(ref e) = events {
-                                tracing::debug!(error = %e, "failed to parse PropertiesChanged message, skipping");
-                            }
-                            if let Ok(events) = events {
-                                for event in events {
-                                    if tx.send(event).is_err() {
-                                        // Receiver dropped mid-batch: tear down the whole task. A plain
-                                        // `break` here would only exit the `for`, leaving the outer loop
-                                        // spinning until another signal arrived.
-                                        return Ok(());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Some(msg) = name_owner_changed_stream.next() => {
-                        if let Ok(msg) = msg {
-                            let event = Self::handle_name_owner_changed_message(&msg, &mut player_name_cache);
-                            #[cfg(feature = "tracing")]
-                            if let Err(ref e) = event {
-                                tracing::debug!(error = %e, "failed to parse NameOwnerChanged message, skipping");
-                            }
-                            if let Ok(Some(event)) = event
-                                && tx.send(event).is_err()
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    Some(msg) = seeked_stream.next() => {
-                        if let Ok(msg) = msg {
-                            let event = Self::handle_seeked_message(&msg, &player_name_cache);
-                            #[cfg(feature = "tracing")]
-                            if let Err(ref e) = event {
-                                tracing::debug!(error = %e, "failed to parse Seeked message, skipping");
-                            }
-                            if let Ok(Some(event)) = event
-                                && tx.send(event).is_err()
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    else => {
-                        debug!("D-Bus event stream task shutting down: all signal streams closed");
-                        break;
-                    }
+            tokio::select! {
+                // Stop as soon as the consumer drops the stream, even while every signal stream is
+                // idle. Without this arm the task only notices a dropped receiver when the next
+                // signal happens to arrive and a send fails, so a paused or idle player would keep
+                // this task — and its D-Bus match rules and connection handle — alive indefinitely.
+                () = tx.closed() => {
+                    debug!("D-Bus event stream task shutting down: consumer dropped");
+                }
+                () = Self::forward_events(
+                    property_changed_stream,
+                    name_owner_changed_stream,
+                    seeked_stream,
+                    player_name_cache,
+                    &tx,
+                ) => {
+                    debug!("D-Bus event stream task shutting down: no more events to forward");
                 }
             }
-
-            Ok(())
         });
 
-        UnboundedReceiverStream::new(rx)
+        Ok(Box::pin(UnboundedReceiverStream::new(rx)))
     }
 }
 
@@ -752,8 +773,6 @@ mod tests {
     async fn test_event_stream_ends_when_connection_is_lost() -> Result<(), Box<dyn Error>> {
         let (source, server) = connected_media_source().await?;
         let mut events = source.event_stream().await?;
-        // Once the bus has answered this, the stream has subscribed to the signals.
-        source.list_players().await?;
 
         let msg = Message::signal(
             "/org/freedesktop/DBus",
