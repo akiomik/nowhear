@@ -67,8 +67,7 @@ impl<P: PlayerDiscoveryProvider + 'static> MediaSource for LinuxMediaSource<P> {
     }
 
     async fn event_stream(&self) -> Result<EventStream> {
-        let stream = self.provider.create_event_stream();
-        Ok(Box::pin(stream))
+        self.provider.create_event_stream().await
     }
 }
 
@@ -78,9 +77,9 @@ mod tests {
 
     use std::{collections::HashMap, time::Duration};
 
-    use futures::{Stream, stream};
+    use futures::stream;
 
-    use crate::{MediaEvent, MediaSourceError, PlaybackState, Track};
+    use crate::{MediaSourceError, PlaybackState, Track};
 
     /// Mock player discovery provider for testing.
     struct MockPlayerDiscoveryProvider {
@@ -112,8 +111,8 @@ mod tests {
                 .ok_or_else(|| MediaSourceError::PlayerNotFound(player_name.to_string()))
         }
 
-        fn create_event_stream(&self) -> impl Stream<Item = MediaEvent> + Send + 'static {
-            stream::empty()
+        async fn create_event_stream(&self) -> Result<EventStream> {
+            Ok(Box::pin(stream::empty()))
         }
     }
 

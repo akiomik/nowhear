@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Linux: The minimum `zbus` version is now 5.19.1, which fixes [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724). With an older `zbus`, a single D-Bus message with an unknown header field makes the connection stop reading: `list_players` and `get_player` then only return errors, and the event stream delivers no more events. Any program that can send messages on the same session bus can cause this. Applications that cannot update nowhear yet can run `cargo update -p zbus` instead, because earlier releases already accept 5.19.1
 
+### Fixed
+
+- Linux: The event stream now ends when the D-Bus connection is lost, after delivering the events received before the loss. Previously it stayed open without delivering anything, so consumers waited forever. To continue after the stream ends, create a new media source with `MediaSourceBuilder`
+- Linux: `event_stream` now returns an error if it cannot subscribe to D-Bus signals. Previously it returned a stream that ended immediately, and events that occurred right after the call could be missed
+- Linux: `list_players` now reports a lost D-Bus connection as `MediaSourceError::ConnectionError` instead of `MediaSourceError::ParseError`
+
 ## [0.5.2] - 2026-07-22
 
 ### Fixed

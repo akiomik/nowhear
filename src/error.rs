@@ -64,7 +64,12 @@ impl From<zvariant::Error> for MediaSourceError {
 #[cfg(target_os = "linux")]
 impl From<fdo::Error> for MediaSourceError {
     fn from(value: fdo::Error) -> Self {
-        Self::ParseError(value.to_string())
+        match value {
+            // Not an error reply from the bus but a failure of the call itself, such as a lost
+            // connection.
+            fdo::Error::ZBus(e) => e.into(),
+            e => Self::ParseError(e.to_string()),
+        }
     }
 }
 
@@ -168,5 +173,13 @@ mod tests {
         let fdo_err = fdo::Error::Failed("fdo failure".to_string());
         let err = MediaSourceError::from(fdo_err);
         assert!(matches!(err, MediaSourceError::ParseError(_)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_from_zbus_fdo_error_wrapping_zbus_error() {
+        let fdo_err = fdo::Error::ZBus(zbus::Error::Failure("something failed".to_string()));
+        let err = MediaSourceError::from(fdo_err);
+        assert!(matches!(err, MediaSourceError::ConnectionError(_)));
     }
 }
