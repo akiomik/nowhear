@@ -490,9 +490,44 @@ mod tests {
     use std::error::Error;
     use std::result::Result;
 
-    use crate::{PlaybackState, Track};
+    use tokio::net::UnixStream;
+    use tokio::time::timeout;
+    use zbus::connection::Builder;
+    use zbus::{Guid, interface};
+
+    use crate::platform::linux::LinuxMediaSource;
+    use crate::{MediaSource, PlaybackState, Track};
 
     use super::*;
+
+    /// The part of the message bus that [`MprisProvider`] calls, without any player on it.
+    struct EmptyBus;
+
+    #[interface(name = "org.freedesktop.DBus")]
+    impl EmptyBus {
+        #[allow(clippy::unused_self)]
+        fn list_names(&self) -> Vec<String> {
+            vec!["org.freedesktop.DBus".to_string()]
+        }
+    }
+
+    /// Creates a media source and the other end of its D-Bus connection.
+    async fn connected_media_source()
+    -> Result<(LinuxMediaSource<MprisProvider>, Connection), Box<dyn Error>> {
+        let (client, server) = UnixStream::pair()?;
+        let server = Builder::unix_stream(server)
+            .server(Guid::generate())?
+            .p2p()
+            .serve_at("/org/freedesktop/DBus", EmptyBus)?
+            .build();
+        let client = Builder::unix_stream(client).p2p().build();
+        let (client, server) = tokio::try_join!(client, server)?;
+        let provider = MprisProvider {
+            connection: Arc::new(client),
+        };
+
+        Ok((LinuxMediaSource::with_provider(Arc::new(provider)), server))
+    }
 
     #[test]
     fn test_mpris_provider_extract_player_name_with_prefix() {
@@ -709,6 +744,59 @@ mod tests {
         let event = MprisProvider::handle_seeked_message(&msg, &player_name_cache)?;
 
         assert_eq!(event, None);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_event_stream_ends_when_connection_is_lost() -> Result<(), Box<dyn Error>> {
+        let (source, server) = connected_media_source().await?;
+        let mut events = source.event_stream().await?;
+        // Once the bus has answered this, the stream has subscribed to the signals.
+        source.list_players().await?;
+
+        let msg = Message::signal(
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            MprisProvider::NAME_OWNER_CHANGED_SIGNAL,
+        )?
+        .sender("org.freedesktop.DBus")?
+        .build(&("org.mpris.MediaPlayer2.Foo", "", ":foo.bar"))?;
+        server.send(&msg).await?;
+        server.close().await?;
+
+        // What arrived before the loss is still delivered, then the stream ends.
+        let event = timeout(Duration::from_secs(5), events.next()).await?;
+        assert_eq!(
+            event,
+            Some(MediaEvent::PlayerAdded {
+                player_name: "Foo".to_string(),
+            })
+        );
+        let event = timeout(Duration::from_secs(5), events.next()).await?;
+        assert_eq!(event, None);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_connection_loss_is_reported_as_connection_error() -> Result<(), Box<dyn Error>> {
+        let (source, server) = connected_media_source().await?;
+        server.close().await?;
+        source.provider.connection.closed().await;
+
+        assert!(matches!(
+            source.list_players().await,
+            Err(MediaSourceError::ConnectionError(_))
+        ));
+        assert!(matches!(
+            source.get_player("Foo").await,
+            Err(MediaSourceError::ConnectionError(_))
+        ));
+        assert!(matches!(
+            source.event_stream().await,
+            Err(MediaSourceError::ConnectionError(_))
+        ));
 
         Ok(())
     }
