@@ -7,6 +7,7 @@ workflows:
         - 'actions-rust-lang/setup-rust-toolchain@v2.0.1'
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
+        - 'akiomik/.github@main'
         - 'biomejs/setup-biome@v2.8.0'
     '.github/workflows/coverage.yml':
         - 'actions-rust-lang/setup-rust-toolchain@v2.0.1'
@@ -44,6 +45,11 @@ dependencies:
         commit: 'sha1-ed597411d8f924073f98dfc5c65a23a2325f34cd'
         owner_id: 44036562
         repo_id: 205262760
+    'akiomik/.github@main':
+        ref: 'main'
+        commit: 'sha1-6e6dd12ebb6f7bd995b835a79bcc2f6a847587a6'
+        owner_id: 1457682
+        repo_id: 671359373
     'biomejs/setup-biome@v2.8.0':
         ref: 'v2.8.0'
         commit: 'sha1-77af1e9ce0cc32955e83b0c3e30c28ae3b81cab7'
