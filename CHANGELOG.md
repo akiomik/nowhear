@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Linux: The minimum `zbus` version is now 5.19.2, which fixes [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740) and, through `zvariant` 5.15.2, [RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741). With an older `zbus`, a program on the same session bus can send a message that ends nowhear's D-Bus connection, or send MPRIS metadata that makes nowhear use up memory. Applications that cannot update nowhear yet can run `cargo update -p zbus` instead, because earlier releases already accept 5.19.2
+
 ## [0.5.3] - 2026-12-30
 
 ### Security
