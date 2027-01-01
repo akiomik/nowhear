@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4] - 2027-01-01
+
 ### Security
 
 - Linux: The minimum `zbus` version is now 5.19.2, which fixes [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740) and, through `zvariant` 5.15.2, [RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741). With an older `zbus`, a program on the same session bus can send a message that ends nowhear's D-Bus connection, or send MPRIS metadata that makes nowhear use up memory. Applications that cannot update nowhear yet can run `cargo update -p zbus` instead, because earlier releases already accept 5.19.2
@@ -154,7 +156,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Windows: Windows Media Control API support
 - Two example applications: `basic` and `stream`
 
-[unreleased]: https://github.com/akiomik/nowhear/compare/v0.5.3...HEAD
+[unreleased]: https://github.com/akiomik/nowhear/compare/v0.5.4...HEAD
+[0.5.4]: https://github.com/akiomik/nowhear/releases/tag/v0.5.4
 [0.5.3]: https://github.com/akiomik/nowhear/releases/tag/v0.5.3
 [0.5.2]: https://github.com/akiomik/nowhear/releases/tag/v0.5.2
 [0.5.1]: https://github.com/akiomik/nowhear/releases/tag/v0.5.1
